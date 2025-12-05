@@ -1,0 +1,397 @@
+     */
+    public function index(Request $request)
+    {
+        $query = Chequeo::with([
+            'paciente.persona',
+            'paciente.tipoPaciente', // asegúrate de tener esta relación
+            'tipoChequeo',
+        ]);
+
+        if ($request->filled('paciente_id')) {
+            $query->where('paciente_id', $request->paciente_id);
+        }
+
+        // 👇 AHORA: paginación (10 por página)
+        $rows = $query
+            ->orderByDesc('fecha_hora')
+            ->paginate(10);
+
+        // Adaptamos cada item a lo que el front necesita
+        $rows->getCollection()->transform(function (\App\Models\Chequeo $c) {
+            $persona      = $c->paciente?->persona;
+            $tipoPaciente = $c->paciente?->tipoPaciente;
+
+            return [
+                'id'            => $c->id,
+                'fecha_hora'    => optional($c->fecha_hora)->format('Y-m-d H:i:s'),
+                'paciente'      => $persona
+                    ? trim(($persona->first_name ?? '') . ' ' . ($persona->last_name ?? ''))
+                    : '—',
+                'documento'     => $persona->document ?? '—',
+                'tipo_paciente' => $tipoPaciente->tipo ?? null, // Ej: Empleado, Huesped...
+                'tipo_chequeo'  => $c->tipo_atencion === 'ocupacional'
+                    ? 'Examen ocupacional'
+                    : 'Consulta normal',
+                'paciente_id'   => $c->paciente_id,
+            ];
+        });
+
+        return response()->json($rows);
+    }
+
+
+
+
+    public function show($id)
+    {
+        $c = Chequeo::with([
+            'paciente.persona',
+            'paciente.tipoPaciente',
+            'tipoChequeo',
+        ])->findOrFail($id);
+
+        $persona      = $c->paciente?->persona;
+        $tipoPaciente = $c->paciente?->tipoPaciente;
+
+        $esEspecial   = $c->tipoChequeo && (int) $c->tipoChequeo->es_especial === 1;
+        $tipoAtencion = $esEspecial ? 'ocupacional' : 'normal';
+
+        $motivo       = null;
+        $diagnostico  = null;
+        $tratamiento  = null;
+        $ocupacional  = null;
+
+        if ($esEspecial) {
+            $det = ChequeoEspecialDetalle::where('chequeo_id', $c->id)->first();
+            if ($det) {
+                // aquí tomamos observaciones/recomendaciones como diagnóstico/tratamiento
+                $motivo      = $det->observaciones ?? null;
+                $diagnostico = $det->observaciones ?? null;
+                $tratamiento = $det->recomendaciones ?? null;
+
+                $ocupacional = [
+                    'antiguedad'        => $det->antiguedad,
+                    'peso'              => $det->peso,
+                    'talla'             => $det->talla,
+                    'imc'               => $det->imc,
+                    'pulso'             => $det->pulso,
+                    't_arterial'        => $det->t_arterial,
+                    'fr'                => $det->fr,
+                    'spo2_prbpm'        => $det->spo2_prbpm,
+                    'observaciones'     => $det->observaciones,
+                    'otras_observacion' => $det->otras_observacion,
+                    'conclusion'        => $det->conclusion,
+                    'recomendaciones'   => $det->recomendaciones,
+                ];
+            }
+        } else {
+            $det = ChequeoComunDetalle::where('chequeo_id', $c->id)->first();
+            if ($det) {
+                $motivo      = $det->causa;
+                $diagnostico = $det->descripcion;
+                $tratamiento = $det->tratamiento;
+            }
+        }
+
+        return response()->json([
+            'id'          => $c->id,
+            'paciente_id' => $c->paciente_id,
+
+            'fecha'       => optional($c->fecha_hora)->format('Y-m-d'),
+            'fecha_hora'  => optional($c->fecha_hora)->format('Y-m-d H:i:s'),
+
+            'tipo_atencion' => $tipoAtencion,
+            'tipo_chequeo'  => $c->tipoChequeo->tipo_chequeo ?? null,
+
+            'paciente' => [
+                'tipo_paciente' => $tipoPaciente->tipo ?? null,
+                'persona'       => [
+                    'first_name' => $persona->first_name ?? null,
+                    'last_name'  => $persona->last_name ?? null,
+                    'document'   => $persona->document ?? null,
+                    'profesion'  => $persona->profesion ?? null,
+                ],
+            ],
+
+            'motivo'      => $motivo,
+            'diagnostico' => $diagnostico,
+            'tratamiento' => $tratamiento,
+
+            'ocupacional' => $ocupacional,
+        ]);
+    }
+
+
+    /**
+     * POST /api/chequeos
+     *
+     * Front envía:
+     *  - paciente_id
+     *  - fecha
+     *  - motivo, diagnostico, tratamiento
+     *  - tipo_atencion ("normal" | "ocupacional" ...)
+     *  - campos ocupacionales si aplica
+     */
+    public function store(Request $request)
+    {
+        $data = $request->validate([
+            'paciente_id'     => ['required', 'exists:pacientes,id'],
+            'fecha'           => ['nullable', 'date'],
+
+            // Comunes
+            'motivo'          => ['nullable', 'string'],
+            'diagnostico'     => ['nullable', 'string'],
+            'tratamiento'     => ['nullable', 'string'],
+            'tipo_atencion'   => ['nullable', 'string'],
+            'tipo_chequeo_id' => ['nullable', 'integer'],
+
+            // Especiales (ocupacional)
+            'antiguedad'        => ['nullable', 'string'],
+            'peso'              => ['nullable', 'numeric'],
+            'talla'             => ['nullable', 'numeric'],
+            'imc'               => ['nullable', 'numeric'],
+            'pulso'             => ['nullable', 'integer'],
+            't_arterial'        => ['nullable', 'string'],
+            'fr'                => ['nullable', 'integer'],
+            'spo2_prbpm'        => ['nullable', 'string'],
+            'observaciones'     => ['nullable', 'string'],
+            'otras_observacion' => ['nullable', 'string'],
+            'conclusion'        => ['nullable', 'string'],
+            'recomendaciones'   => ['nullable', 'string'],
+        ]);
+
+        // 1) Determinar tipo_chequeo_id
+        $tipoChequeoId = $data['tipo_chequeo_id'] ?? null;
+
+        if (!$tipoChequeoId) {
+            $tipoAtencion = strtolower($data['tipo_atencion'] ?? '');
+
+            switch ($tipoAtencion) {
+                case 'ocupacional':
+                case 'examen ocupacional':
+                case 'especial':
+                    $tipoChequeoId = 2; // AJUSTA según tu tabla tipos_chequeos
+                    break;
+
+                case 'normal':
+                case 'consulta':
+                default:
+                    $tipoChequeoId = 1; // Consulta general
+                    break;
+            }
+        }
+
+        $tipoChequeo = TipoChequeo::findOrFail($tipoChequeoId);
+
+        // 2) Transacción: chequeo + detalle
+        $chequeo = DB::transaction(function () use ($data, $tipoChequeo, $request) {
+
+            $user = $request->user();
+
+            $chequeo = Chequeo::create([
+                'paciente_id'      => $data['paciente_id'],
+                'profesional_id'   => $user ? $user->id : 1,
+                'tipo_chequeo_id'  => $tipoChequeo->id,
+                'fecha_hora'       => isset($data['fecha'])
+                    ? ($data['fecha'] . ' 00:00:00')
+                    : now(),
+                'status'           => 1,
+                // created_at / updated_at se llenan solos por timestamps
+            ]);
+
+            if ((int) $tipoChequeo->es_especial === 1) {
+                // 🧪 CHEQUEO ESPECIAL — calcular IMC si no viene
+                $peso  = isset($data['peso'])  ? (float) $data['peso']  : null;
+                $talla = isset($data['talla']) ? (float) $data['talla'] : null;
+                $imc   = isset($data['imc'])   ? (float) $data['imc']   : null;
+
+                if ((!$imc || $imc <= 0) && $peso && $talla && $talla > 0) {
+                    $imc = round($peso / ($talla * $talla), 2);
+                }
+
+                ChequeoEspecialDetalle::create([
+                    'chequeo_id'        => $chequeo->id,
+                    'antiguedad'        => $data['antiguedad'] ?? null,
+                    'peso'              => $peso ?: null,
+                    'talla'             => $talla ?: null,
+                    'imc'               => $imc ?: null,
+                    'pulso'             => $data['pulso'] ?? null,
+                    't_arterial'        => $data['t_arterial'] ?? null,
+                    'fr'                => $data['fr'] ?? null,
+                    'spo2_prbpm'        => $data['spo2_prbpm'] ?? null,
+                    'observaciones'     => $data['observaciones'] ?? $data['diagnostico'] ?? null,
+                    'otras_observacion' => $data['otras_observacion'] ?? null,
+                    'conclusion'        => $data['conclusion'] ?? null,
+                    'recomendaciones'   => $data['recomendaciones'] ?? $data['tratamiento'] ?? null,
+                    // created_at / updated_at automáticos
+                ]);
+            } else {
+                // 💉 CHEQUEO COMÚN
+                ChequeoComunDetalle::create([
+                    'chequeo_id'  => $chequeo->id,
+                    'causa'       => $data['motivo'] ?? null,
+                    'descripcion' => $data['diagnostico'] ?? null,
+                    'observacion' => null,
+                    'tratamiento' => $data['tratamiento'] ?? null,
+                    'status'      => 1,
+                    // timestamps automáticos
+                ]);
+            }   
+
+
+            // ======================================================================
+            // 💊 Registrar insumos utilizados (solo si vienen en el request)
+            // ======================================================================
+            $insumos = $request->input('insumos', []);
+
+            if (is_array($insumos) && count($insumos) > 0) {
+
+                foreach ($insumos as $item) {
+                    $insumoId = $item['insumo_id'] ?? null;
+                    $cantidad = isset($item['cantidad_usada'])
+                        ? (int) $item['cantidad_usada']
+                        : 0;
+
+                    if ($insumoId && $cantidad > 0) {
+                        ChequeoInsumo::create([
+                            'chequeo_id'     => $chequeo->id,   // 👈 usa el chequeo que ya creaste arriba
+                            'insumo_id'      => $insumoId,
+                            'cantidad_usada' => $cantidad,
+                            'status'         => 1,
+                        ]);
+                    }
+                }
+            }
+
+
+            return $chequeo;
+        });
+
+        return response()->json([
+            'id'              => $chequeo->id,
+            'paciente_id'     => $chequeo->paciente_id,
+            'tipo_chequeo_id' => $chequeo->tipo_chequeo_id,
+            'fecha_hora'      => optional($chequeo->fecha_hora)->format('Y-m-d H:i:s'),
+        ], 201);
+    }
+
+    public function update(Request $request, $id)
+        {
+            $chequeo = Chequeo::with('tipoChequeo')->findOrFail($id);
+
+            $data = $request->validate([
+                'fecha'           => ['nullable', 'date'],
+
+                'motivo'          => ['nullable', 'string'],
+                'diagnostico'     => ['nullable', 'string'],
+                'tratamiento'     => ['nullable', 'string'],
+                'tipo_atencion'   => ['nullable', 'string'],
+
+                // Especiales
+                'antiguedad'        => ['nullable', 'string'],
+                'peso'              => ['nullable', 'numeric'],
+                'talla'             => ['nullable', 'numeric'],
+                'imc'               => ['nullable', 'numeric'],
+                'pulso'             => ['nullable', 'integer'],
+                't_arterial'        => ['nullable', 'string'],
+                'fr'                => ['nullable', 'integer'],
+                'spo2_prbpm'        => ['nullable', 'string'],
+                'observaciones'     => ['nullable', 'string'],
+                'otras_observacion' => ['nullable', 'string'],
+                'conclusion'        => ['nullable', 'string'],
+                'recomendaciones'   => ['nullable', 'string'],
+            ]);
+
+            DB::transaction(function () use ($chequeo, $data, $request) {
+
+                // Actualizar fecha (si viene)
+                if (isset($data['fecha'])) {
+                    $chequeo->fecha_hora = $data['fecha'] . ' 00:00:00';
+                }
+
+                // status u otras cosas si hace falta
+                $chequeo->save();
+
+                $esEspecial = $chequeo->tipoChequeo && (int) $chequeo->tipoChequeo->es_especial === 1;
+
+                if ($esEspecial) {
+                    // ---- Actualizar / crear detalle especial ----
+                    $peso  = isset($data['peso']) ? (float) $data['peso'] : null;
+                    $talla = isset($data['talla']) ? (float) $data['talla'] : null;
+                    $imc   = isset($data['imc']) ? (float) $data['imc'] : null;
+
+                    if ((!$imc || $imc <= 0) && $peso && $talla && $talla > 0) {
+                        $imc = round($peso / ($talla * $talla), 2);
+                    }
+
+                    ChequeoEspecialDetalle::updateOrCreate(
+                        ['chequeo_id' => $chequeo->id],
+                        [
+                            'antiguedad'        => $data['antiguedad'] ?? null,
+                            'peso'              => $peso ?: null,
+                            'talla'             => $talla ?: null,
+                            'imc'               => $imc ?: null,
+                            'pulso'             => $data['pulso'] ?? null,
+                            't_arterial'        => $data['t_arterial'] ?? null,
+                            'fr'                => $data['fr'] ?? null,
+                            'spo2_prbpm'        => $data['spo2_prbpm'] ?? null,
+                            'observaciones'     => $data['observaciones'] ?? $data['diagnostico'] ?? null,
+                            'otras_observacion' => $data['otras_observacion'] ?? null,
+                            'conclusion'        => $data['conclusion'] ?? null,
+                            'recomendaciones'   => $data['recomendaciones'] ?? $data['tratamiento'] ?? null,
+                        ]
+                    );
+                } else {
+                    // ---- Actualizar / crear detalle común ----
+                    ChequeoComunDetalle::updateOrCreate(
+                        ['chequeo_id' => $chequeo->id],
+                        [
+                            'causa'       => $data['motivo'] ?? null,
+                            'descripcion' => $data['diagnostico'] ?? null,
+                            'observacion' => null,
+                            'tratamiento' => $data['tratamiento'] ?? null,
+                            'status'      => 1,
+                        ]
+                    );
+                }
+            });
+
+            return response()->json([
+                'id'          => $chequeo->id,
+                'paciente_id' => $chequeo->paciente_id,
+                'fecha'       => optional($chequeo->fecha_hora)->format('Y-m-d'),
+                'fecha_hora'  => optional($chequeo->fecha_hora)->format('Y-m-d H:i:s'),
+            ]);
+        }   
+
+
+
+    /**
+     * GET /api/pacientes/{id}/historial
+     */
+    public function historial($id)
+    {
+        $rows = \App\Models\Chequeo::with(['tipoChequeo', 'profesional'])
+            ->where('paciente_id', $id)
+            ->orderByDesc('fecha_hora')
+            ->paginate(10); // 👈 PAGINACIÓN REAL
+
+        // Convertimos cada item
+        $rows->getCollection()->transform(function ($c) {
+            return [
+                'id'            => $c->id,
+                'fecha_hora'    => optional($c->fecha_hora)->format('Y-m-d H:i:s'),
+                'tipo_atencion' => $c->tipo_atencion,
+                'tipo_chequeo'  => $c->tipo_atencion === 'ocupacional'
+                    ? 'Examen ocupacional'
+                    : 'Consulta normal',
+                'medico'        => $c->profesional ? $c->profesional->name : '—',
+            ];
+        });
+
+        return response()->json($rows);
+    }
+
+
+
+}

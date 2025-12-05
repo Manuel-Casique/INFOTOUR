@@ -1,39 +1,253 @@
-const API_URL = "http://localhost:8000";
+// src/lib/api.js
+import { getToken, clearToken } from "./auth";
+import { loadingEmitter } from "./loadingEmitter";
 
-export async function ensureCsrfCookie() {
-  await fetch(`${API_URL}/sanctum/csrf-cookie`, { credentials: "include" });
-}
+// Ej: NEXT_PUBLIC_API = "http://127.0.0.1:8000"
+const RAW_API = process.env.NEXT_PUBLIC_API ?? "http://127.0.0.1:8000";
+const API = RAW_API.replace(/\/+$/, "");
 
-function getCookie(name) {
-  return document.cookie
-    .split("; ")
-    .find((r) => r.startsWith(name + "="))
-    ?.split("=")[1];
-}
+// -------------------------------------
+// Función base genérica para la API
+// -------------------------------------
+export async function apiFetch(path, opts = {}) {
+  const token = getToken?.();
 
-export async function apiFetch(path, { method = "GET", body, headers = {} } = {}) {
-  const opts = { method, credentials: "include", headers: { ...headers } };
+  const headers = {
+    "Content-Type": "application/json",
+    ...(token ? { Authorization: `Bearer ${token}` } : {}),
+    ...(opts.headers || {}),
+  };
 
-  if (method !== "GET" && method !== "HEAD") {
-    await ensureCsrfCookie();
-    const token = getCookie("XSRF-TOKEN");
-    opts.headers["Content-Type"] = "application/json";
-    opts.headers["X-XSRF-TOKEN"] = decodeURIComponent(token || "");
-    if (body !== undefined) opts.body = JSON.stringify(body);
+  const safePath = path.startsWith("/") ? path : `/${path}`;
+  const url = `${API}${safePath}`;
+
+  console.log("apiFetch →", url, opts);
+
+  // Emitir evento de inicio de carga si no se especifica lo contrario
+  if (!opts.skipLoading) {
+    loadingEmitter.emit(true);
   }
 
-  return fetch(`${API_URL}${path}`, opts);
+  let res;
+  try {
+    res = await fetch(url, {
+      ...opts,
+      headers,
+      cache: "no-store",
+    });
+  } catch (e) {
+    console.error("Error de red llamando a", url, e);
+    throw new Error("No se pudo conectar con el servidor. Verifica tu conexión.");
+  } finally {
+    // Emitir evento de fin de carga
+    if (!opts.skipLoading) {
+      loadingEmitter.emit(false);
+    }
+  }
+
+  const ct = res.headers.get("content-type") || "";
+  const data = ct.includes("application/json")
+    ? await res.json().catch(() => null)
+    : await res.text().catch(() => null);
+
+  if (!res.ok) {
+    // Manejo específico de errores
+    if (res.status === 401) {
+      // Token inválido o expirado
+      clearToken();
+      if (typeof window !== 'undefined') {
+        window.location.href = '/auth/login';
+      }
+      throw new Error('Sesión expirada. Por favor, inicia sesión nuevamente.');
+    }
+
+    if (res.status === 422) {
+      // Error de validación
+      const errors = data?.errors || data?.message;
+      throw new Error(errors || 'Error de validación');
+    }
+
+    if (res.status === 404) {
+      throw new Error('Recurso no encontrado');
+    }
+
+    if (res.status === 403) {
+      throw new Error('No tienes permisos para realizar esta acción');
+    }
+
+    if (res.status >= 500) {
+      throw new Error('Error del servidor. Intenta nuevamente más tarde.');
+    }
+
+    const msg =
+      (data && (data.message || data.error)) ||
+      `Error HTTP ${res.status}`;
+
+    throw new Error(msg);
+  }
+
+  return data;
 }
 
-export async function loginRequest({ user, pass }) {
-  return apiFetch("/login", { method: "POST", body: { user, pass } });
-}
+// =========================
+// 🔐 AUTENTICACIÓN
+// =========================
 
-export async function logoutRequest() {
-  // IMPORTANTE: POST + credentials + XSRF
-  return apiFetch("/logout", { method: "POST" });
-}
+export const login = (username, password) =>
+  apiFetch("/api/login", {
+    method: "POST",
+    body: JSON.stringify({ username, password }),
+  });
 
-export async function meRequest() {
-  return fetch(`${API_URL}/api/me`, { credentials: "include" });
-}
+export const me = () => apiFetch("/api/me");
+
+export const logout = () =>
+  apiFetch("/api/logout", {
+    method: "POST",
+  });
+
+// =========================
+// 👥 PACIENTES
+// =========================
+
+export const getPacientes = (page = 1) =>
+  apiFetch(`/api/pacientes?page=${page}`);
+
+
+export const getPaciente = (id) =>
+  apiFetch(`/api/pacientes/${id}`);
+
+export const getPacienteSelect = () =>
+  apiFetch("/api/pacientes/select");
+
+export const createPaciente = (body) =>
+  apiFetch("/api/pacientes", {
+    method: "POST",
+    body: JSON.stringify(body),
+  });
+
+// =========================
+// 📄 TIPOS DE DOCUMENTO
+// =========================
+
+export const getTiposDocumento = () =>
+  apiFetch("/api/tipos-documento");
+
+// =========================
+// 🩺 CHEQUEOS
+// =========================
+
+// GET /api/chequeos?paciente_id=&page=
+export const getChequeos = ({ pacienteId = null, page = 1 } = {}) => {
+  const params = new URLSearchParams();
+
+  if (pacienteId) {
+    params.set("paciente_id", pacienteId);
+  }
+
+  if (page) {
+    params.set("page", page);
+  }
+
+  const qs = params.toString() ? `?${params.toString()}` : "";
+
+  return apiFetch(`/api/chequeos${qs}`);
+};
+
+
+export const getChequeo = (id) =>
+  apiFetch(`/api/chequeos/${id}`);
+
+export const createChequeo = (body) =>
+  apiFetch("/api/chequeos", {
+    method: "POST",
+    body: JSON.stringify(body),
+  });
+
+export const getHistorialPaciente = (id, page = 1) =>
+  apiFetch(`/api/pacientes/${id}/historial?page=${page}`);
+
+
+// PUT /api/chequeos/{id}
+export const updateChequeo = (id, body) =>
+  apiFetch(`/api/chequeos/${id}`, {
+    method: "PUT",
+    body: JSON.stringify(body),
+  });
+
+
+// =========================
+// 💊 INSUMOS
+// =========================
+
+export const getInsumos = ({ q = "", page = 1 } = {}) => {
+  const params = new URLSearchParams();
+  if (q) params.append("q", q);
+  if (page) params.append("page", page);
+
+  const qs = params.toString();
+  return apiFetch(`/api/insumos${qs ? `?${qs}` : ""}`);
+};
+
+export const getInsumo = (id) =>
+  apiFetch(`/api/insumos/${id}`);
+
+export const createInsumo = (body) =>
+  apiFetch("/api/insumos", {
+    method: "POST",
+    body: JSON.stringify(body),
+  });
+
+export const updateInsumo = (id, body) =>
+  apiFetch(`/api/insumos/${id}`, {
+    method: "PUT",
+    body: JSON.stringify(body),
+  });
+
+export const deleteInsumo = (id) =>
+  apiFetch(`/api/insumos/${id}`, {
+    method: "DELETE",
+  });
+
+  // GET /api/insumos/all → lista simple para combos
+export const getInsumosAll = () => apiFetch("/api/insumos/all");
+
+// =========================
+// 📦 MOVIMIENTOS DE INSUMOS
+// =========================
+
+export const getMovimientosInsumos = (page = 1) =>
+  apiFetch(`/api/movimientos-insumos?page=${page}`);
+
+export const getMovimientosPorInsumo = (insumoId, page = 1) =>
+  apiFetch(`/api/movimientos-insumos/insumo/${insumoId}?page=${page}`);
+
+
+
+// =========================
+// 🏢 DEPARTAMENTOS
+// =========================
+
+export const getDepartamentos = () => apiFetch("/api/departamentos");
+
+
+// =========================
+// 📊 REPORTES
+// =========================
+
+export const getReporteMorbilidad = (params) => {
+  const qs = new URLSearchParams(params).toString();
+  return apiFetch(`/api/reportes/morbilidad?${qs}`);
+};
+
+export const getEstadisticas = (dias = 30) =>
+  apiFetch(`/api/reportes/estadisticas?dias=${dias}`);
+
+
+
+export const getReporteInsumos = ({ desde, hasta }) =>
+  apiFetch(
+    `/api/reportes/insumos?desde=${encodeURIComponent(
+      desde
+    )}&hasta=${encodeURIComponent(hasta)}`
+  );

@@ -1,30 +1,375 @@
+"use client";
+
+import { useEffect, useMemo, useState } from "react";
 import Link from "next/link";
+import { getChequeos } from "@/lib/api";
+import Pagination from "@/components/Pagination";
 
-export default function ConsultasHome() {
+const norm = (s) =>
+  (s || "")
+    .toString()
+    .toLowerCase()
+    .normalize("NFD")
+    .replace(/\p{Diacritic}/gu, "");
+
+// Soporta "2025-11-17 00:00:00"
+const parseISO = (s) => {
+  if (!s) return null;
+  const d = new Date(s.replace(" ", "T"));
+  return isNaN(d.getTime()) ? null : d;
+};
+
+function Card({ children, className = "" }) {
   return (
-    <div className="grid gap-4">
-      <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-        {[
-          { t: "Consultas de hoy", v: "—" },
-          { t: "Pendientes", v: "—" },
-          { t: "Prioritarias", v: "—" },
-        ].map((k, i) => (
-          <div key={i} className="bg-gray-100 rounded-2xl p-4">
-            <div className="text-sm text-gray-500">{k.t}</div>
-            <div className="text-3xl font-bold mt-2">{k.v}</div>
-          </div>
-        ))}
-      </div>
+    <div
+      className={`bg-white rounded-xl border border-gray-200 shadow-sm ${className}`}
+    >
+      {children}
+    </div>
+  );
+}
 
-      <div className="bg-gray-100 rounded-2xl p-4">
-        <div className="flex items-center justify-between">
-          <h3 className="font-semibold">Acciones rápidas</h3>
-          <Link href="/consultas/nueva" className="px-3 py-2 rounded-lg bg-gray-900 text-white hover:bg-gray-800 text-sm">
-            Nueva consulta
+export default function ConsultasIndexPage() {
+  const [rows, setRows] = useState([]);
+  const [loading, setLoading] = useState(true);
+  const [err, setErr] = useState("");
+
+  // 🔹 paginación
+  const [page, setPage] = useState(1);
+  const [meta, setMeta] = useState(null);
+
+  // 🔹 filtros
+  const [q, setQ] = useState("");
+  const [tipo, setTipo] = useState(""); // tipo_paciente
+  const [tipoDoc, setTipoDoc] = useState(""); // tipo_documento (V, E, etc.)
+  const [tChequeo, setTChequeo] = useState(""); // "Consulta normal" | "Examen ocupacional"
+  const [fDesde, setFDesde] = useState("");
+  const [fHasta, setFHasta] = useState("");
+
+  const loadChequeos = async (p = 1) => {
+    setLoading(true);
+    setErr("");
+
+    try {
+      const data = await getChequeos({ page: p });
+
+      // Laravel paginate() → { data:[...], current_page, last_page, total, per_page }
+      const items = Array.isArray(data.data) ? data.data : [];
+
+      setRows(items);
+      setMeta({
+        current: data.current_page,
+        last: data.last_page,
+        total: data.total,
+        perPage: data.per_page,
+      });
+    } catch (e) {
+      console.error(e);
+      setErr(e.message || "Error cargando chequeos.");
+      setRows([]);
+      setMeta(null);
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    loadChequeos(page);
+  }, [page]);
+
+  // Filtrado y ordenamiento client-side de los resultados de la página actual
+  const filtrados = useMemo(() => {
+    const nq = norm(q);
+    const dDesde = fDesde ? parseISO(fDesde) : null;
+    const dHasta = fHasta ? parseISO(fHasta) : null;
+
+    return rows.filter((r) => {
+      const okQ =
+        !nq ||
+        norm(r.paciente).includes(nq) ||
+        norm(r.documento).includes(nq) ||
+        norm(r.tipo_paciente || "").includes(nq);
+
+      const okTipoPac = !tipo || r.tipo_paciente === tipo;
+      const okTipoDoc = !tipoDoc || (r.tipo_documento && r.tipo_documento === tipoDoc);
+      const okTipoChk = !tChequeo || r.tipo_chequeo === tChequeo;
+
+      let okFecha = true;
+      const dReg = parseISO(r.fecha_hora);
+      if (fDesde && (!dReg || dReg < dDesde)) okFecha = false;
+      if (fHasta && (!dReg || dReg > dHasta)) okFecha = false;
+
+      return okQ && okTipoPac && okTipoDoc && okTipoChk && okFecha;
+    });
+  }, [rows, q, tipo, tipoDoc, tChequeo, fDesde, fHasta]);
+
+  const sorted = useMemo(
+    () =>
+      [...filtrados].sort((a, b) => {
+        const ta = parseISO(a.fecha_hora)?.getTime() ?? 0;
+        const tb = parseISO(b.fecha_hora)?.getTime() ?? 0;
+        return tb - ta;
+      }),
+    [filtrados]
+  );
+
+  const limpiarFiltros = () => {
+    setQ("");
+    setTipo("");
+    setTipoDoc("");
+    setTChequeo("");
+    setFDesde("");
+    setFHasta("");
+  };
+
+  return (
+    <section className="max-w-7xl mx-auto space-y-6">
+      {/* Header / Acciones rápidas */}
+      <div className="flex flex-col gap-3 md:flex-row md:items-center md:justify-between">
+        <div>
+          <h1 className="text-3xl font-bold text-gray-800">
+            Consultas médicas
+          </h1>
+          <p className="text-gray-600">
+            Resumen de los chequeos realizados a pacientes. Desde aquí puedes
+            crear nuevas consultas y acceder al historial médico.
+          </p>
+        </div>
+        <div className="flex flex-wrap gap-2">
+          <Link
+            href="/consultas/nueva"
+            className="px-4 py-2 rounded-lg bg-red-600 text-white text-sm font-medium hover:bg-red-700"
+          >
+            + Nueva consulta
+          </Link>
+          <Link
+            href="/historial-medico"
+            className="px-4 py-2 rounded-lg bg-gray-900 text-white text-sm font-medium hover:bg-gray-800"
+          >
+            Ver historial médico
           </Link>
         </div>
-        <p className="text-gray-600 mt-2">Conectaremos estos datos al backend luego.</p>
       </div>
-    </div>
+
+      {/* Filtros */}
+      <Card className="p-4">
+        <div className="grid grid-cols-1 md:grid-cols-6 gap-3">
+          <div className="md:col-span-3">
+            <label className="block text-xs text-gray-600 mb-1">
+              Buscar (Paciente / Documento / Tipo de paciente)
+            </label>
+            <input
+              value={q}
+              onChange={(e) => setQ(e.target.value)}
+              className="w-full rounded-lg border border-gray-300 px-3 py-2 focus:outline-none focus:ring-2 focus:ring-gray-900"
+              placeholder="Ej: Juan Pérez, 12345678…"
+            />
+          </div>
+
+          {/* Tipo de documento */}
+          <div>
+            <label className="block text-xs text-gray-600 mb-1">
+              Nacionalidad
+            </label>
+            <select
+              value={tipoDoc}
+              onChange={(e) => setTipoDoc(e.target.value)}
+              className="w-full rounded-lg border border-gray-300 px-3 py-2 focus:outline-none focus:ring-2 focus:ring-gray-900"
+            >
+              <option value="">Todos</option>
+              <option value="V">Venezolano (V)</option>
+              <option value="E">Extranjero (E)</option>
+            </select>
+          </div>
+
+          {/* Tipo de paciente como combo */}
+          <div>
+            <label className="block text-xs text-gray-600 mb-1">
+              Tipo de paciente
+            </label>
+            <select
+              value={tipo}
+              onChange={(e) => setTipo(e.target.value)}
+              className="w-full rounded-lg border border-gray-300 px-3 py-2 focus:outline-none focus:ring-2 focus:ring-gray-900"
+            >
+              <option value="">Todos</option>
+              <option value="Empleado">Empleado</option>
+              <option value="Huesped">Huesped</option>
+              <option value="Pasante">Pasante</option>
+              <option value="Externo">Externo</option>
+            </select>
+          </div>
+
+          <div>
+            <label className="block text-xs text-gray-600 mb-1">
+              Tipo de chequeo
+            </label>
+            <select
+              value={tChequeo}
+              onChange={(e) => setTChequeo(e.target.value)}
+              className="w-full rounded-lg border border-gray-300 px-3 py-2 focus:outline-none focus:ring-2 focus:ring-gray-900"
+            >
+              <option value="">Todos</option>
+              <option value="Consulta normal">Consulta normal</option>
+              <option value="Examen ocupacional">Examen ocupacional</option>
+            </select>
+          </div>
+
+          <div className="md:col-span-2 grid grid-cols-2 gap-3">
+            <div>
+              <label className="block text-xs text-gray-600 mb-1">
+                Fecha desde
+              </label>
+              <input
+                type="date"
+                value={fDesde}
+                onChange={(e) => setFDesde(e.target.value)}
+                className="w-full rounded-lg border border-gray-300 px-3 py-2 focus:outline-none focus:ring-2 focus:ring-gray-900"
+              />
+            </div>
+            <div>
+              <label className="block text-xs text-gray-600 mb-1">
+                Fecha hasta
+              </label>
+              <input
+                type="date"
+                value={fHasta}
+                onChange={(e) => setFHasta(e.target.value)}
+                className="w-full rounded-lg border border-gray-300 px-3 py-2 focus:outline-none focus:ring-2 focus:ring-gray-900"
+              />
+            </div>
+          </div>
+        </div>
+
+        <div className="flex items-center gap-2 mt-3">
+          <button
+            type="button"
+            onClick={limpiarFiltros}
+            className="px-3 py-2 rounded-lg bg-gray-200 hover:bg-gray-300 text-sm border border-gray-300"
+          >
+            Limpiar filtros
+          </button>
+          <span className="ml-auto text-sm text-gray-500">
+            {loading
+              ? "Cargando…"
+              : err
+              ? "Error al cargar datos"
+              : meta
+              ? `Mostrando ${sorted.length} de ${rows.length} en esta página (${meta.total} total)`
+              : `${sorted.length} resultado(s)`}
+          </span>
+        </div>
+      </Card>
+
+      {/* Tabla de resumen */}
+      <Card className="overflow-x-auto">
+        <table className="min-w-full text-sm">
+          <thead>
+            <tr className="border-b border-gray-200 bg-gray-50">
+              <th className="px-4 py-3 text-left text-xs font-semibold text-gray-700">
+                Fecha
+              </th>
+              <th className="px-4 py-3 text-left text-xs font-semibold text-gray-700">
+                Paciente
+              </th>
+              <th className="px-4 py-3 text-left text-xs font-semibold text-gray-700">
+                Tipo
+              </th>
+              <th className="px-4 py-3 text-left text-xs font-semibold text-gray-700">
+                Documento
+              </th>
+              <th className="px-4 py-3 text-left text-xs font-semibold text-gray-700">
+                Tipo paciente
+              </th>
+              <th className="px-4 py-3 text-center text-xs font-semibold text-gray-700">
+                Tipo chequeo
+              </th>
+              <th className="px-4 py-3 text-center text-xs font-semibold text-gray-700">
+                Acciones
+              </th>
+            </tr>
+          </thead>
+          <tbody>
+            {sorted.map((r, i) => {
+              const fechaSolo = r.fecha_hora ? r.fecha_hora.slice(0, 10) : "—";
+
+              return (
+                <tr
+                  key={r.id}
+                  className={i % 2 ? "bg-white" : "bg-gray-50"}
+                >
+                  <td className="px-4 py-3 border-b border-gray-100">
+                    {fechaSolo}
+                  </td>
+                  <td className="px-4 py-3 border-b border-gray-100 font-medium text-gray-900">
+                    {r.paciente}
+                  </td>
+                  <td className="px-4 py-3 border-b border-gray-100">
+                    {r.tipo_documento || "—"}
+                  </td>
+                  <td className="px-4 py-3 border-b border-gray-100">
+                    {r.documento}
+                  </td>
+                  <td className="px-4 py-3 border-b border-gray-100">
+                    {r.tipo_paciente || "—"}
+                  </td>
+                  <td className="px-4 py-3 border-b border-gray-100 text-center">
+                    {r.tipo_chequeo || "—"}
+                  </td>
+                  <td className="px-4 py-3 border-b border-gray-100">
+                    <div className="flex items-center justify-center gap-2">
+                      <Link
+                        href={`/consultas/${r.id}/editar`}
+                        className="px-2 py-1 text-xs rounded-lg border border-gray-400 text-gray-800 hover:bg-gray-100"
+                      >
+                        Editar
+                      </Link>
+                      <Link
+                        href={`/historial-medico/${encodeURIComponent(
+                          r.paciente_id
+                        )}`}
+                        className="px-2 py-1 text-xs rounded-lg bg-gray-900 text-white hover:bg-gray-800"
+                      >
+                        Ver historial
+                      </Link>
+                    </div>
+                  </td>
+                </tr>
+              );
+            })}
+
+            {!loading && !err && sorted.length === 0 && (
+              <tr>
+                <td
+                  colSpan={6}
+                  className="px-6 py-8 text-center text-gray-500"
+                >
+                  No hay chequeos registrados.
+                </td>
+              </tr>
+            )}
+            {err && (
+              <tr>
+                <td
+                  colSpan={6}
+                  className="px-6 py-8 text-center text-red-600"
+                >
+                  {err}
+                </td>
+              </tr>
+            )}
+          </tbody>
+        </table>
+
+        {/* Paginación */}
+        {meta && meta.last > 1 && (
+          <Pagination
+            currentPage={meta.current}
+            totalPages={meta.last}
+            onPageChange={setPage}
+          />
+        )}
+      </Card>
+    </section>
   );
 }

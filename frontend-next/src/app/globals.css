@@ -1,19 +1,25 @@
-@import "tailwindcss";
+/* Tailwind base */
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
 
-:root {
-  --background: #ffffff;
-  --foreground: #171717;
-}
+/* Reset suave */
+* { box-sizing: border-box; }
+html, body { height: 100%; }
 
-@theme inline {
-  --color-background: var(--background);
-  --color-foreground: var(--foreground);
-  --font-sans: var(--font-geist-sans);
-  --font-mono: var(--font-geist-mono);
-}
-
+/* Fondo y tipografía por defecto */
 body {
-  background: var(--background);
-  color: var(--foreground);
-  font-family: Arial, Helvetica, sans-serif;
+  @apply bg-white text-gray-900 antialiased;
+  font-family: ui-sans-serif, system-ui, -apple-system, Segoe UI, Roboto, Noto Sans, Ubuntu, Cantarell, Helvetica Neue, Arial, "Apple Color Emoji", "Segoe UI Emoji";
+}
+
+/* Accesibilidad */
+:focus-visible { outline: 2px solid #ef4444; outline-offset: 2px; }
+
+/* Elementos de formulario coherentes */
+input, select, textarea, button { font: inherit; }
+
+@page {
+  size: Letter;
+  margin: 1.5cm;
 }

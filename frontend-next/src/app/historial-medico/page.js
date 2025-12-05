@@ -1,42 +1,19 @@
-"use client";
-import { useMemo, useState } from "react";
+"use client"
+
+import { useEffect, useMemo, useState } from "react";
 import Link from "next/link";
+import { getPacientes, apiFetch } from "@/lib/api";
+import Swal from "sweetalert2";
+import Pagination from "@/components/Pagination";
 
-// ===== MOCK de ejemplo (ajústalo luego con datos reales del backend) =====
-const MOCK = [
-  {
-    id: 1,
-    nombre: "Juan Pérez",
-    ci: "V-12.345.678",
-    email: "juan.perez@empresa.com",
-    tel: "0414-1234567",
-    edad: 40,
-    tipo: "Empleado",              // Empleado | Visitante | Estudiante
-    ultimaAtencion: "2025-10-28",  // ISO (YYYY-MM-DD)
-  },
-  {
-    id: 2,
-    nombre: "María García",
-    ci: "V-8.765.432",
-    email: "maria.garcia@empresa.com",
-    tel: "0412-9876543",
-    edad: 34,
-    tipo: "Visitante",
-    ultimaAtencion: "2025-11-02",
-  },
-  {
-    id: 3,
-    nombre: "Carlos Rivas",
-    ci: "E-4.321.000",
-    email: "carlos.rivas@mail.com",
-    tel: "0416-1112233",
-    edad: 19,
-    tipo: "Estudiante",
-    ultimaAtencion: "2025-09-15",
-  },
-];
+function Card({ children, className = "" }) {
+  return (
+    <div className={`bg-white rounded-xl border border-gray-200 shadow-sm ${className}`}>
+      {children}
+    </div>
+  );
+}
 
-// ===== Helpers =====
 const norm = (s) =>
   (s || "")
     .toString()
@@ -44,287 +21,358 @@ const norm = (s) =>
     .normalize("NFD")
     .replace(/\p{Diacritic}/gu, "");
 
-const parseISO = (s) => {
+// por si tipo_paciente viene como objeto { id, tipo }
+const getTipoPacienteLabel = (tipo_paciente) => {
+  if (!tipo_paciente) return "";
+  if (typeof tipo_paciente === "object") {
+    return tipo_paciente.tipo ?? "";
+  }
+  return tipo_paciente;
+};
+
+const parseDate = (s) => {
   if (!s) return null;
   const d = new Date(s);
   return isNaN(d.getTime()) ? null : d;
 };
 
-export default function HistorialMedicoIndex() {
-  // -------- Filtros --------
-  const [q, setQ] = useState("");           // búsqueda global: nombre/ci/email/tel
-  const [tipo, setTipo] = useState("");     // Empleado | Visitante | Estudiante
-  const [edadMin, setEdadMin] = useState(""); // num opcional
-  const [edadMax, setEdadMax] = useState(""); // num opcional
-  const [fDesde, setFDesde] = useState("");   // fecha ISO (YYYY-MM-DD)
-  const [fHasta, setFHasta] = useState("");   // fecha ISO (YYYY-MM-DD)
+const calcAge = (birthdate) => {
+  if (!birthdate) return null;
+  const d = parseDate(birthdate);
+  if (!d) return null;
+  const today = new Date();
+  let age = today.getFullYear() - d.getFullYear();
+  const m = today.getMonth() - d.getMonth();
+  if (m < 0 || (m === 0 && today.getDate() < d.getDate())) {
+    age--;
+  }
+  return age;
+};
 
-  // -------- Orden & paginación --------
-  const [sortBy, setSortBy] = useState("nombre"); // nombre | ci | edad | tipo | ultimaAtencion
-  const [asc, setAsc] = useState(true);
+export default function HistorialMedicoListadoPage() {
+  const [rows, setRows] = useState([]);
+  const [loading, setLoading] = useState(true);
+  const [err, setErr] = useState("");
+
+  // paginación
   const [page, setPage] = useState(1);
-  const perPage = 10;
+  const [meta, setMeta] = useState(null);
 
-  // -------- Filtrado --------
-  const filtered = useMemo(() => {
+  // filtros
+  const [q, setQ] = useState("");
+  const [tipo, setTipo] = useState(""); // tipo de paciente
+  const [tipoDoc, setTipoDoc] = useState(""); // V, E, etc.
+  const [genero, setGenero] = useState(""); // M / F
+  const [edadMin, setEdadMin] = useState("");
+  const [edadMax, setEdadMax] = useState("");
+
+  const loadPacientes = async (p = 1) => {
+    setLoading(true);
+    setErr("");
+    try {
+      const data = await getPacientes(p);
+      setRows(Array.isArray(data.data) ? data.data : []);
+      setMeta({
+        current: data.current_page,
+        last: data.last_page,
+        total: data.total,
+        perPage: data.per_page,
+      });
+    } catch (e) {
+      console.error(e);
+      setErr(e.message || "Error cargando pacientes.");
+      setRows([]);
+      setMeta(null);
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  // Función para eliminar un paciente
+  const eliminarPaciente = async (id, nombre) => {
+    const result = await Swal.fire({
+      icon: "warning",
+      title: "¿Eliminar paciente?",
+      html: `¿Estás seguro de eliminar a <b>${nombre}</b>? Esta acción es irreversible.`,
+      showCancelButton: true,
+      confirmButtonColor: "#d33",
+      cancelButtonColor: "#3085d6",
+      confirmButtonText: "Sí, eliminar",
+      cancelButtonText: "Cancelar",
+    });
+    if (!result.isConfirmed) return;
+    try {
+      // Utilizamos apiFetch que ya incluye la URL base y manejo de errores
+      await apiFetch(`/api/pacientes/${id}`, { method: "DELETE" });
+      Swal.fire({
+        icon: "success",
+        title: "Paciente eliminado",
+        text: `${nombre} ha sido borrado correctamente.`,
+        confirmButtonColor: "#3085d6",
+      });
+      loadPacientes(page);
+    } catch (e) {
+      console.error(e);
+      Swal.fire({
+        icon: "error",
+        title: "Error",
+        text: e.message || "No se pudo eliminar el paciente.",
+        confirmButtonColor: "#d33",
+      });
+    }
+  };
+
+  useEffect(() => {
+    loadPacientes(page);
+  }, [page]);
+
+  const filtrados = useMemo(() => {
     const nq = norm(q);
-    const dDesde = parseISO(fDesde);
-    const dHasta = parseISO(fHasta);
-    const min = Number.isFinite(+edadMin) && edadMin !== "" ? parseInt(edadMin, 10) : null;
-    const max = Number.isFinite(+edadMax) && edadMax !== "" ? parseInt(edadMax, 10) : null;
+    const min = edadMin ? parseInt(edadMin, 10) : null;
+    const max = edadMax ? parseInt(edadMax, 10) : null;
+    return rows
+      .map((p) => {
+        const persona = p.persona || {};
+        const edad = calcAge(persona.birthdate);
+        return { ...p, _edad: edad };
+      })
+      .filter((p) => {
+        const persona = p.persona || {};
+        const nombre = `${persona.first_name || ""} ${persona.last_name || ""}`.trim();
+        const doc = persona.document || "";
+        const tipoDocVal = persona.tipo_documento?.tipo || "";
+        const tipoLabel = getTipoPacienteLabel(p.tipo_paciente) || "";
+        const generoVal = persona.gender || "";
 
-    return MOCK.filter((r) => {
-      // Búsqueda global
-      const okQ =
-        !nq ||
-        norm(r.nombre).includes(nq) ||
-        norm(r.ci).includes(nq) ||
-        norm(r.email).includes(nq) ||
-        norm(r.tel).includes(nq);
+        const okQ =
+          !nq ||
+          norm(nombre).includes(nq) ||
+          norm(doc).includes(nq) ||
+          norm(tipoLabel).includes(nq);
 
-      // Tipo
-      const okTipo = !tipo || r.tipo === tipo;
+        const okTipo = !tipo || tipoLabel === tipo;
+        const okTipoDoc =
+          !tipoDoc ||
+          (tipoDocVal &&
+            tipoDocVal.toLowerCase().startsWith(
+              tipoDoc.toLowerCase() === "v"
+                ? "venezolano"
+                : tipoDoc.toLowerCase() === "e"
+                ? "extranjero"
+                : "pasaporte"
+            ));
+        const okGenero = !genero || generoVal === genero;
+        let okEdad = true;
+        if (min !== null && p._edad !== null && p._edad < min) okEdad = false;
+        if (max !== null && p._edad !== null && p._edad > max) okEdad = false;
+        return okQ && okTipo && okTipoDoc && okGenero && okEdad;
+      });
+  }, [rows, q, tipo, tipoDoc, genero, edadMin, edadMax]);
 
-      // Edad (rango)
-      const okEdadMin = min === null || r.edad >= min;
-      const okEdadMax = max === null || r.edad <= max;
-
-      // Fecha por "Última atención" (rango)
-      let okFecha = true;
-      const dReg = parseISO(r.ultimaAtencion);
-      if (dDesde && (!dReg || dReg < dDesde)) okFecha = false;
-      if (dHasta && (!dReg || dReg > dHasta)) okFecha = false;
-
-      return okQ && okTipo && okEdadMin && okEdadMax && okFecha;
-    });
-  }, [q, tipo, edadMin, edadMax, fDesde, fHasta]);
-
-  // -------- Orden --------
-  const sorted = useMemo(() => {
-    const arr = [...filtered];
-    arr.sort((a, b) => {
-      let A = a[sortBy];
-      let B = b[sortBy];
-
-      // Fechas: convertir a timestamp
-      if (sortBy === "ultimaAtencion") {
-        const tA = parseISO(A)?.getTime() ?? 0;
-        const tB = parseISO(B)?.getTime() ?? 0;
-        return asc ? tA - tB : tB - tA;
-      }
-
-      // Strings: normalizar
-      if (typeof A === "string") A = norm(A);
-      if (typeof B === "string") B = norm(B);
-
-      if (A < B) return asc ? -1 : 1;
-      if (A > B) return asc ? 1 : -1;
-      return 0;
-    });
-    return arr;
-  }, [filtered, sortBy, asc]);
-
-  // -------- Paginación --------
-  const totalPages = Math.max(1, Math.ceil(sorted.length / perPage));
-  const pageSafe = Math.min(page, totalPages);
-  const slice = sorted.slice((pageSafe - 1) * perPage, pageSafe * perPage);
-
-  // -------- UI helpers --------
-  const Th = ({ field, children, align = "left" }) => (
-    <th className={`px-4 py-3 bg-gray-100 text-${align} text-xs font-semibold text-gray-700`}>
-      <button
-        onClick={() => {
-          if (sortBy === field) {
-            setAsc(!asc);
-          } else {
-            setSortBy(field);
-            setAsc(true);
-          }
-        }}
-        className="inline-flex items-center gap-1"
-      >
-        {children}
-        <span className="text-[11px] text-gray-500">
-          {sortBy === field ? (asc ? "▲" : "▼") : ""}
-        </span>
-      </button>
-    </th>
-  );
-
-  const reset = () => {
+  const limpiarFiltros = () => {
     setQ("");
     setTipo("");
+    setTipoDoc("");
+    setGenero("");
     setEdadMin("");
     setEdadMax("");
-    setFDesde("");
-    setFHasta("");
-    setSortBy("nombre");
-    setAsc(true);
-    setPage(1);
   };
 
   return (
-    <section className="max-w-7xl mx-auto space-y-4">
-      <div>
-        <h1 className="text-3xl font-bold text-gray-800">Historial Médico</h1>
-        <p className="text-gray-600">
-          Lista unificada de pacientes. Busca por nombre, documento, edad o fecha de última atención; filtra por tipo de paciente.
-        </p>
+    <section className="max-w-7xl mx-auto space-y-6">
+      {/* Header */}
+      <div className="flex flex-col gap-3 md:flex-row md:items-center md:justify-between">
+        <div>
+          <h1 className="text-3xl font-bold text-gray-800">Historial médico — Pacientes</h1>
+          <p className="text-gray-600">Selecciona un paciente para ver sus consultas y chequeos.</p>
+        </div>
+        <div className="flex flex-wrap gap-2">
+          <Link href="/consultas" className="px-4 py-2 rounded-lg bg-gray-900 text-white text-sm font-medium hover:bg-gray-800">
+            ← Volver a consultas
+          </Link>
+        </div>
       </div>
 
       {/* Filtros */}
-      <div className="sticky top-0 z-10 bg-white/80 backdrop-blur border border-gray-200 rounded-xl p-4 shadow-sm">
+      <Card className="p-4">
+        <h2 className="text-sm font-semibold text-gray-800 mb-3">Filtros de búsqueda</h2>
         <div className="grid grid-cols-1 md:grid-cols-6 gap-3">
-          {/* Búsqueda global */}
-          <div className="md:col-span-3">
-            <label className="block text-xs text-gray-600 mb-1">
-              Buscar (Nombre / C.I. / Email / Tel.)
-            </label>
+          {/* Buscar */}
+          <div className="md:col-span-2">
+            <label className="block text-xs text-gray-600 mb-1">Buscar (Nombre / Documento / Tipo de paciente)</label>
             <input
               value={q}
-              onChange={(e) => { setQ(e.target.value); setPage(1); }}
-              placeholder="Ej: Juan Pérez, V-12.345.678…"
+              onChange={(e) => setQ(e.target.value)}
               className="w-full rounded-lg border border-gray-300 px-3 py-2 focus:outline-none focus:ring-2 focus:ring-gray-900"
+              placeholder="Ej: Juan Pérez, 12345678…"
             />
           </div>
-
+          {/* Tipo de documento */}
+          <div>
+            <label className="block text-xs text-gray-600 mb-1">Nacionalidad</label>
+            <select
+              value={tipoDoc}
+              onChange={(e) => setTipoDoc(e.target.value)}
+              className="w-full rounded-lg border border-gray-300 px-3 py-2 focus:outline-none focus:ring-2 focus:ring-gray-900"
+            >
+              <option value="">Todos</option>
+              <option value="V">Venezolano (V)</option>
+              <option value="E">Extranjero (E)</option>
+            </select>
+          </div>
           {/* Tipo de paciente */}
           <div>
             <label className="block text-xs text-gray-600 mb-1">Tipo de paciente</label>
             <select
               value={tipo}
-              onChange={(e) => { setTipo(e.target.value); setPage(1); }}
+              onChange={(e) => setTipo(e.target.value)}
               className="w-full rounded-lg border border-gray-300 px-3 py-2 focus:outline-none focus:ring-2 focus:ring-gray-900"
             >
               <option value="">Todos</option>
               <option value="Empleado">Empleado</option>
-              <option value="Visitante">Visitante</option>
-              <option value="Estudiante">Estudiante</option>
+              <option value="Huesped">Huesped</option>
+              <option value="Pasante">Pasante</option>
+              <option value="Externo">Externo</option>
             </select>
           </div>
-
-          {/* Edad (rango) */}
+          {/* Género */}
           <div>
-            <label className="block text-xs text-gray-600 mb-1">Edad mín.</label>
+            <label className="block text-xs text-gray-600 mb-1">Género</label>
+            <select
+              value={genero}
+              onChange={(e) => setGenero(e.target.value)}
+              className="w-full rounded-lg border border-gray-300 px-3 py-2 focus:outline-none focus:ring-2 focus:ring-gray-900"
+            >
+              <option value="">Todos</option>
+              <option value="M">Masculino</option>
+              <option value="F">Femenino</option>
+            </select>
+          </div>
+          {/* Edad mínima */}
+          <div>
+            <label className="block text-xs text-gray-600 mb-1">Edad mínima</label>
             <input
               type="number"
+              min="0"
               value={edadMin}
-              onChange={(e) => { setEdadMin(e.target.value); setPage(1); }}
-              placeholder="Ej: 18"
+              onChange={(e) => setEdadMin(e.target.value)}
               className="w-full rounded-lg border border-gray-300 px-3 py-2 focus:outline-none focus:ring-2 focus:ring-gray-900"
             />
           </div>
+          {/* Edad máxima */}
           <div>
-            <label className="block text-xs text-gray-600 mb-1">Edad máx.</label>
+            <label className="block text-xs text-gray-600 mb-1">Edad máxima</label>
             <input
               type="number"
+              min="0"
               value={edadMax}
-              onChange={(e) => { setEdadMax(e.target.value); setPage(1); }}
-              placeholder="Ej: 60"
+              onChange={(e) => setEdadMax(e.target.value)}
               className="w-full rounded-lg border border-gray-300 px-3 py-2 focus:outline-none focus:ring-2 focus:ring-gray-900"
             />
           </div>
-
-          {/* Fecha (rango) por última atención */}
-          <div className="md:col-span-2 grid grid-cols-2 gap-3">
-            <div>
-              <label className="block text-xs text-gray-600 mb-1">Fecha desde</label>
-              <input
-                type="date"
-                value={fDesde}
-                onChange={(e) => { setFDesde(e.target.value); setPage(1); }}
-                className="w-full rounded-lg border border-gray-300 px-3 py-2 focus:outline-none focus:ring-2 focus:ring-gray-900"
-              />
-            </div>
-            <div>
-              <label className="block text-xs text-gray-600 mb-1">Fecha hasta</label>
-              <input
-                type="date"
-                value={fHasta}
-                onChange={(e) => { setFHasta(e.target.value); setPage(1); }}
-                className="w-full rounded-lg border border-gray-300 px-3 py-2 focus:outline-none focus:ring-2 focus:ring-gray-900"
-              />
-            </div>
-          </div>
         </div>
-
         <div className="flex items-center gap-2 mt-3">
-          <button onClick={reset} className="px-3 py-2 rounded-lg bg-gray-200 hover:bg-gray-300 text-sm">Limpiar</button>
-          <div className="ml-auto text-sm text-gray-500">{filtered.length} resultado(s)</div>
+          <button
+            type="button"
+            onClick={limpiarFiltros}
+            className="px-3 py-2 rounded-lg bg-gray-200 hover:bg-gray-300 text-sm border border-gray-300"
+          >
+            Limpiar filtros
+          </button>
+          <span className="ml-auto text-sm text-gray-500">
+            {loading
+              ? "Cargando…"
+              : err
+              ? "Error al cargar datos"
+              : meta
+              ? `Mostrando ${filtrados.length} de ${meta.total} paciente(s)`
+              : `${filtrados.length} paciente(s)`}
+          </span>
         </div>
-      </div>
+        {err && (
+          <p className="mt-2 text-sm text-red-600">{err}</p>
+        )}
+      </Card>
 
-      {/* Tabla */}
-      <div className="overflow-x-auto bg-white rounded-xl border border-gray-200">
+      {/* Tabla de pacientes */}
+      <Card className="overflow-x-auto">
         <table className="min-w-full text-sm">
           <thead>
-            <tr>
-              <Th field="nombre">Nombre</Th>
-              <Th field="ci">Documento</Th>
-              <th className="px-4 py-3 bg-gray-100 text-left text-xs font-semibold text-gray-700">Correo</th>
-              <th className="px-4 py-3 bg-gray-100 text-left text-xs font-semibold text-gray-700">Teléfono</th>
-              <Th field="edad" align="center">Edad</Th>
-              <Th field="tipo" align="center">Tipo</Th>
-              <Th field="ultimaAtencion" align="center">Última atención</Th>
-              <th className="px-4 py-3 bg-gray-100 text-center text-xs font-semibold text-gray-700">Acciones</th>
+            <tr className="border-b border-gray-200 bg-gray-50">
+              <th className="px-4 py-3 text-left text-xs font-semibold text-gray-700">Paciente</th>
+              <th className="px-4 py-3 text-left text-xs font-semibold text-gray-700">Documento</th>
+              <th className="px-4 py-3 text-left text-xs font-semibold text-gray-700">Tipo</th>
+              <th className="px-4 py-3 text-left text-xs font-semibold text-gray-700">Tipo de paciente</th>
+              <th className="px-4 py-3 text-left text-xs font-semibold text-gray-700">Género</th>
+              <th className="px-4 py-3 text-left text-xs font-semibold text-gray-700">Edad</th>
+              <th className="px-4 py-3 text-center text-xs font-semibold text-gray-700">Acciones</th>
             </tr>
           </thead>
           <tbody>
-            {slice.map((r, i) => (
-              <tr key={r.id} className={i % 2 ? "bg-white" : "bg-gray-50"}>
-                <td className="px-4 py-3 font-medium text-gray-900">{r.nombre}</td>
-                <td className="px-4 py-3">{r.ci}</td>
-                <td className="px-4 py-3">{r.email}</td>
-                <td className="px-4 py-3">{r.tel}</td>
-                <td className="px-4 py-3 text-center">{r.edad}</td>
-                <td className="px-4 py-3 text-center">{r.tipo}</td>
-                <td className="px-4 py-3 text-center">
-                  {r.ultimaAtencion || "—"}
-                </td>
-                <td className="px-4 py-3">
-                  <div className="flex items-center justify-center gap-2">
-                    <Link href={`/historial-medico/${r.id}`} className="px-2 py-1 text-xs rounded-lg bg-gray-900 text-white hover:bg-gray-800">
-                      Ver historial
-                    </Link>
-                    <Link
-                      href={`/consultas/nueva?tipo=normal&paciente=${encodeURIComponent(r.nombre)}&ci=${encodeURIComponent(r.ci)}`}
-                      className="px-2 py-1 text-xs rounded-lg bg-red-600 text-white hover:bg-red-700"
-                    >
-                      Nueva consulta
-                    </Link>
-                  </div>
-                </td>
+            {loading ? (
+              <tr>
+                <td colSpan={7} className="text-center py-4 text-gray-500">Cargando pacientes…</td>
               </tr>
-            ))}
-            {slice.length === 0 && (
-              <tr><td colSpan={8} className="px-6 py-8 text-center text-gray-500">No hay resultados.</td></tr>
+            ) : err ? (
+              <tr>
+                <td colSpan={7} className="text-center py-4 text-red-500">Error: {err}</td>
+              </tr>
+            ) : filtrados.length === 0 ? (
+              <tr>
+                <td colSpan={7} className="text-center py-4 text-gray-500">No se encontraron pacientes.</td>
+              </tr>
+            ) : (
+              filtrados.map((p, i) => {
+                const persona = p.persona || {};
+                const nombre = `${persona.first_name || ""} ${persona.last_name || ""}`.trim();
+                const tipoLabel = getTipoPacienteLabel(p.tipo_paciente) || "—";
+                const generoVal = persona.gender || "—";
+                const edadVal = p._edad !== null && p._edad !== undefined ? p._edad : "—";
+                return (
+                  <tr key={p.id} className={i % 2 ? "bg-white" : "bg-gray-50"}>
+                    <td className="px-4 py-3 border-b border-gray-100 font-medium text-gray-900">{nombre}</td>
+                    <td className="px-4 py-3 border-b border-gray-100">{persona.document || "—"}</td>
+                    <td className="px-4 py-3 border-b border-gray-100">
+                      {persona.tipo_documento?.tipo ? (
+                        persona.tipo_documento.tipo.toLowerCase() === "venezolano"
+                          ? "V"
+                          : persona.tipo_documento.tipo.toLowerCase() === "extranjero"
+                          ? "E"
+                          : persona.tipo_documento.tipo.charAt(0)
+                      ) : "—"}
+                    </td>
+                    <td className="px-4 py-3 border-b border-gray-100">{tipoLabel}</td>
+                    <td className="px-4 py-3 border-b border-gray-100">{generoVal}</td>
+                    <td className="px-4 py-3 border-b border-gray-100">{edadVal}</td>
+                    <td className="px-4 py-3 border-b border-gray-100 text-center flex items-center gap-2 justify-center">
+                      <Link
+                        href={`/historial-medico/${encodeURIComponent(p.id)}`}
+                        className="px-3 py-1 text-xs rounded-lg bg-gray-900 text-white hover:bg-gray-800"
+                      >
+                        Ver historial
+                      </Link>
+                      <button
+                        type="button"
+                        onClick={() => eliminarPaciente(p.id, nombre)}
+                        className="px-3 py-1 text-xs rounded-lg bg-red-600 text-white hover:bg-red-700"
+                      >
+                        Eliminar
+                      </button>
+                    </td>
+                  </tr>
+                );
+              })
             )}
           </tbody>
         </table>
-      </div>
-
-      {/* Paginación */}
-      <div className="flex items-center justify-between text-sm">
-        <div className="text-gray-600">
-          Página <span className="font-semibold">{pageSafe}</span> de <span className="font-semibold">{totalPages}</span>
-        </div>
-        <div className="flex items-center gap-2">
-          <button
-            onClick={() => setPage((p) => Math.max(1, p - 1))}
-            disabled={pageSafe === 1}
-            className="px-3 py-1 rounded-lg bg-gray-200 hover:bg-gray-300 disabled:opacity-50"
-          >
-            Anterior
-          </button>
-          <button
-            onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
-            disabled={pageSafe === totalPages}
-            className="px-3 py-1 rounded-lg bg-gray-200 hover:bg-gray-300 disabled:opacity-50"
-          >
-            Siguiente
-          </button>
-        </div>
-      </div>
+        {meta && meta.last > 1 && (
+          <Pagination
+            currentPage={meta.current}
+            totalPages={meta.last}
+            onPageChange={setPage}
+          />
+        )}
+      </Card>
     </section>
   );
 }
