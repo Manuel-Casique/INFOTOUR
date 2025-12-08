@@ -12,27 +12,14 @@ class GerenciaDepartamentoSeeder extends Seeder
     {
         $today = Carbon::today()->toDateString();
 
-        // Gerencia base
-        $gerenciaId = DB::table('gerencia')->insertGetId([
+        // Solo crear la gerencia base
+        // Los departamentos se crean en DepartamentosSeeder para evitar duplicados
+        DB::table('gerencia')->insertOrIgnore([
             'nombre_gerencia' => 'Gerencia General',
             'fecha_creacion'  => $today,
             'status'          => 1,
         ]);
 
-        // Departamentos de ejemplo
-        DB::table('departamento')->insert([
-            [
-                'gerencia_id'        => $gerenciaId,
-                'nombre_departamento'=> 'Recepción',
-                'fecha_creacion'     => $today,
-                'status'             => 1,
-            ],
-            [
-                'gerencia_id'        => $gerenciaId,
-                'nombre_departamento'=> 'Recursos Humanos',
-                'fecha_creacion'     => $today,
-                'status'             => 1,
-            ],
-        ]);
+        $this->command->info('✅ Gerencia creada');
     }
 }

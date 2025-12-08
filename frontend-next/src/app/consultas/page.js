@@ -38,7 +38,7 @@ export default function ConsultasIndexPage() {
   const [page, setPage] = useState(1);
   const [meta, setMeta] = useState(null);
 
-  // 🔹 filtros
+  // filtros temporales (lo que el usuario escribe)
   const [q, setQ] = useState("");
   const [tipo, setTipo] = useState(""); // tipo_paciente
   const [tipoDoc, setTipoDoc] = useState(""); // tipo_documento (V, E, etc.)
@@ -46,12 +46,31 @@ export default function ConsultasIndexPage() {
   const [fDesde, setFDesde] = useState("");
   const [fHasta, setFHasta] = useState("");
 
-  const loadChequeos = async (p = 1) => {
+  // filtros aplicados (los que se envían al backend)
+  const [filtrosAplicados, setFiltrosAplicados] = useState({
+    q: "",
+    tipo: "",
+    tipoDoc: "",
+    tChequeo: "",
+    fDesde: "",
+    fHasta: ""
+  });
+
+  const loadChequeos = async (p = 1, filters = filtrosAplicados) => {
     setLoading(true);
     setErr("");
 
     try {
-      const data = await getChequeos({ page: p });
+      // Construir objeto de filtros desde los filtros aplicados
+      const apiFilters = {};
+      if (filters.q) apiFilters.q = filters.q;
+      if (filters.tipo) apiFilters.tipo_paciente = filters.tipo;
+      if (filters.tipoDoc) apiFilters.tipo_documento = filters.tipoDoc;
+      if (filters.tChequeo) apiFilters.tipo_chequeo = filters.tChequeo;
+      if (filters.fDesde) apiFilters.fecha_desde = filters.fDesde;
+      if (filters.fHasta) apiFilters.fecha_hasta = filters.fHasta;
+
+      const data = await getChequeos({ page: p, filters: apiFilters });
 
       // Laravel paginate() → { data:[...], current_page, last_page, total, per_page }
       const items = Array.isArray(data.data) ? data.data : [];
@@ -73,44 +92,36 @@ export default function ConsultasIndexPage() {
     }
   };
 
+  // Cargar inicial y cuando cambia la página o filtros aplicados
   useEffect(() => {
-    loadChequeos(page);
-  }, [page]);
+    loadChequeos(page, filtrosAplicados);
+  }, [page, filtrosAplicados]);
 
-  // Filtrado y ordenamiento client-side de los resultados de la página actual
-  const filtrados = useMemo(() => {
-    const nq = norm(q);
-    const dDesde = fDesde ? parseISO(fDesde) : null;
-    const dHasta = fHasta ? parseISO(fHasta) : null;
-
-    return rows.filter((r) => {
-      const okQ =
-        !nq ||
-        norm(r.paciente).includes(nq) ||
-        norm(r.documento).includes(nq) ||
-        norm(r.tipo_paciente || "").includes(nq);
-
-      const okTipoPac = !tipo || r.tipo_paciente === tipo;
-      const okTipoDoc = !tipoDoc || (r.tipo_documento && r.tipo_documento === tipoDoc);
-      const okTipoChk = !tChequeo || r.tipo_chequeo === tChequeo;
-
-      let okFecha = true;
-      const dReg = parseISO(r.fecha_hora);
-      if (fDesde && (!dReg || dReg < dDesde)) okFecha = false;
-      if (fHasta && (!dReg || dReg > dHasta)) okFecha = false;
-
-      return okQ && okTipoPac && okTipoDoc && okTipoChk && okFecha;
+  // Aplicar filtros
+  const aplicarFiltros = () => {
+    setFiltrosAplicados({
+      q,
+      tipo,
+      tipoDoc,
+      tChequeo,
+      fDesde,
+      fHasta
     });
-  }, [rows, q, tipo, tipoDoc, tChequeo, fDesde, fHasta]);
+    // Reiniciar a página 1
+    if (page !== 1) {
+      setPage(1);
+    }
+  };
 
+  // Los datos ya vienen filtrados del backend, solo ordenamos
   const sorted = useMemo(
     () =>
-      [...filtrados].sort((a, b) => {
+      [...rows].sort((a, b) => {
         const ta = parseISO(a.fecha_hora)?.getTime() ?? 0;
         const tb = parseISO(b.fecha_hora)?.getTime() ?? 0;
         return tb - ta;
       }),
-    [filtrados]
+    [rows]
   );
 
   const limpiarFiltros = () => {
@@ -120,6 +131,14 @@ export default function ConsultasIndexPage() {
     setTChequeo("");
     setFDesde("");
     setFHasta("");
+    setFiltrosAplicados({
+      q: "",
+      tipo: "",
+      tipoDoc: "",
+      tChequeo: "",
+      fDesde: "",
+      fHasta: ""
+    });
   };
 
   return (
@@ -244,6 +263,13 @@ export default function ConsultasIndexPage() {
         <div className="flex items-center gap-2 mt-3">
           <button
             type="button"
+            onClick={aplicarFiltros}
+            className="px-4 py-2 rounded-lg bg-gray-900 hover:bg-gray-800 text-white text-sm font-medium"
+          >
+            🔍 Buscar
+          </button>
+          <button
+            type="button"
             onClick={limpiarFiltros}
             className="px-3 py-2 rounded-lg bg-gray-200 hover:bg-gray-300 text-sm border border-gray-300"
           >
@@ -255,8 +281,8 @@ export default function ConsultasIndexPage() {
               : err
               ? "Error al cargar datos"
               : meta
-              ? `Mostrando ${sorted.length} de ${rows.length} en esta página (${meta.total} total)`
-              : `${sorted.length} resultado(s)`}
+              ? `Mostrando ${rows.length} de ${meta.total} consulta(s)`
+              : `${rows.length} consulta(s)`}
           </span>
         </div>
       </Card>

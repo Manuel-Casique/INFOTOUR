@@ -20,10 +20,12 @@ class PacienteController extends Controller
     /**
      * GET /api/pacientes
      * Lista pacientes con datos de persona y tipo (máx. 50).
+     * Acepta filtros: q, tipo_paciente, tipo_documento, genero, edad_min, edad_max
      */
-    public function index()
+    public function index(Request $request)
     {
-        return $this->pacienteService->getPaginated(10);
+        $filters = $request->only(['q', 'tipo_paciente', 'tipo_documento', 'genero', 'edad_min', 'edad_max']);
+        return $this->pacienteService->getPaginated(10, $filters);
     }
 
     /**

@@ -9,47 +9,41 @@ class DepartamentosSeeder extends Seeder
 {
     public function run()
     {
-        // Obtener ID de gerencia (asumiendo que existe al menos una)
+        // Limpiar departamentos existentes para evitar duplicados
+        DB::table('departamento')->delete();
+        
+        // Obtener ID de gerencia
         $gerenciaId = DB::table('gerencia')->value('id');
         if (!$gerenciaId) {
-            $this->command->error('No existe ninguna gerencia. Crea una primero.');
+            $this->command->error('❌ No existe ninguna gerencia. Ejecútala primero.');
             return;
         }
 
+        // Exactamente 10 departamentos únicos y diferentes
         $departamentos = [
-            'Sistemas',
-            'Servicio Médico',
+            'Administración',
             'Recursos Humanos',
             'Contabilidad',
-            'Administración',
-            'Operaciones',
+            'Operaciones', 
             'Mantenimiento',
-            'Recepción',
             'Cocina',
             'Limpieza',
             'Seguridad',
-            'Almacén',
-            'Compras',
-            'Ventas',
-            'Marketing',
+            'Recepción',
+            'Servicio Médico',
         ];
 
-        foreach ($departamentos as $depto) {
-            // Verificar si ya existe
-            $existe = DB::table('departamento')
-                ->where('nombre_departamento', $depto)
-                ->exists();
+        $this->command->info('🏢 Creando ' . count($departamentos) . ' departamentos únicos...');
 
-            if (!$existe) {
-                DB::table('departamento')->insert([
-                    'gerencia_id' => $gerenciaId,
-                    'nombre_departamento' => $depto,
-                    'fecha_creacion' => now()->format('Y-m-d'),
-                    'status' => 1,
-                ]);
-            }
+        foreach ($departamentos as $depto) {
+            DB::table('departamento')->insert([
+                'gerencia_id' => $gerenciaId,
+                'nombre_departamento' => $depto,
+                'fecha_creacion' => now()->format('Y-m-d'),
+                'status' => 1,
+            ]);
         }
 
-        $this->command->info('✅ Departamentos creados/actualizados correctamente');
+        $this->command->info('✅ ' . count($departamentos) . ' departamentos creados correctamente');
     }
 }

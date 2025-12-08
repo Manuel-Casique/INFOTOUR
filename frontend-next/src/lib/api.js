@@ -110,8 +110,20 @@ export const logout = () =>
 // 👥 PACIENTES
 // =========================
 
-export const getPacientes = (page = 1) =>
-  apiFetch(`/api/pacientes?page=${page}`);
+export const getPacientes = (page = 1, filters = {}) => {
+  const params = new URLSearchParams();
+  params.set('page', page);
+  
+  // Agregar filtros si existen
+  if (filters.q) params.set('q', filters.q);
+  if (filters.tipo_paciente) params.set('tipo_paciente', filters.tipo_paciente);
+  if (filters.tipo_documento) params.set('tipo_documento', filters.tipo_documento);
+  if (filters.genero) params.set('genero', filters.genero);
+  if (filters.edad_min) params.set('edad_min', filters.edad_min);
+  if (filters.edad_max) params.set('edad_max', filters.edad_max);
+  
+  return apiFetch(`/api/pacientes?${params.toString()}`);
+};
 
 
 export const getPaciente = (id) =>
@@ -137,8 +149,8 @@ export const getTiposDocumento = () =>
 // 🩺 CHEQUEOS
 // =========================
 
-// GET /api/chequeos?paciente_id=&page=
-export const getChequeos = ({ pacienteId = null, page = 1 } = {}) => {
+// GET /api/chequeos?paciente_id=&page=&filtros...
+export const getChequeos = ({ pacienteId = null, page = 1, filters = {} } = {}) => {
   const params = new URLSearchParams();
 
   if (pacienteId) {
@@ -148,6 +160,14 @@ export const getChequeos = ({ pacienteId = null, page = 1 } = {}) => {
   if (page) {
     params.set("page", page);
   }
+
+  // Agregar filtros si existen
+  if (filters.q) params.set("q", filters.q);
+  if (filters.tipo_paciente) params.set("tipo_paciente", filters.tipo_paciente);
+  if (filters.tipo_documento) params.set("tipo_documento", filters.tipo_documento);
+  if (filters.tipo_chequeo) params.set("tipo_chequeo", filters.tipo_chequeo);
+  if (filters.fecha_desde) params.set("fecha_desde", filters.fecha_desde);
+  if (filters.fecha_hasta) params.set("fecha_hasta", filters.fecha_hasta);
 
   const qs = params.toString() ? `?${params.toString()}` : "";
 

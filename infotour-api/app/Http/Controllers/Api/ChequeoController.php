@@ -18,6 +18,7 @@ class ChequeoController extends Controller
     /**
      * GET /api/chequeos
      * Lista chequeos con datos del paciente.
+     * Acepta filtros: q, tipo_paciente, tipo_documento, tipo_chequeo, fecha_desde, fecha_hasta
      */
     public function index(Request $request)
     {
@@ -27,8 +28,65 @@ class ChequeoController extends Controller
             'tipoChequeo',
         ]);
 
+        // Filtro por paciente_id (para historial de un paciente específico)
         if ($request->filled('paciente_id')) {
             $query->where('paciente_id', $request->paciente_id);
+        }
+
+        // Filtro de búsqueda general (q) - busca en nombre, apellido y documento
+        if ($request->filled('q')) {
+            $q = $request->q;
+            $query->whereHas('paciente.persona', function($subQuery) use ($q) {
+                $subQuery->where(function($q2) use ($q) {
+                    $q2->where('first_name', 'LIKE', "%{$q}%")
+                       ->orWhere('last_name', 'LIKE', "%{$q}%")
+                       ->orWhere('document', 'LIKE', "%{$q}%");
+                });
+            });
+        }
+
+        // Filtro por tipo de paciente
+        if ($request->filled('tipo_paciente')) {
+            $query->whereHas('paciente.tipoPaciente', function($subQuery) use ($request) {
+                $subQuery->where('tipo', $request->tipo_paciente);
+            });
+        }
+
+        // Filtro por tipo de documento (V/E)
+        if ($request->filled('tipo_documento')) {
+            $tipoDoc = strtolower($request->tipo_documento);
+            $query->whereHas('paciente.persona.tipoDocumento', function($subQuery) use ($tipoDoc) {
+                if ($tipoDoc === 'v' || $tipoDoc === 'venezolano') {
+                    $subQuery->where('tipo', 'LIKE', 'Venezolano%');
+                } elseif ($tipoDoc === 'e' || $tipoDoc === 'extranjero') {
+                    $subQuery->where('tipo', 'LIKE', 'Extranjero%');
+                }
+            });
+        }
+
+        // Filtro por tipo de chequeo (Consulta normal / Examen ocupacional)
+        if ($request->filled('tipo_chequeo')) {
+            $tipoChequeo = $request->tipo_chequeo;
+            if (str_contains(strtolower($tipoChequeo), 'ocupacional') || str_contains(strtolower($tipoChequeo), 'especial')) {
+                // Buscar tipo_chequeo con es_especial = 1
+                $query->whereHas('tipoChequeo', function($subQuery) {
+                    $subQuery->where('es_especial', 1);
+                });
+            } else {
+                // Buscar tipo_chequeo con es_especial = 0
+                $query->whereHas('tipoChequeo', function($subQuery) {
+                    $subQuery->where('es_especial', 0);
+                });
+            }
+        }
+
+        // Filtro por rango de fechas
+        if ($request->filled('fecha_desde')) {
+            $query->whereDate('fecha_hora', '>=', $request->fecha_desde);
+        }
+
+        if ($request->filled('fecha_hasta')) {
+            $query->whereDate('fecha_hora', '<=', $request->fecha_hasta);
         }
 
         $rows = $query
@@ -81,8 +139,20 @@ class ChequeoController extends Controller
             'id'            => $c->id,
             'paciente_id'   => $c->paciente_id,
             'fecha'         => $c->fecha_hora ? $c->fecha_hora->format('Y-m-d') : null,
+            'fecha_hora'    => $c->fecha_hora ? $c->fecha_hora->format('Y-m-d') : null,
             'tipo_atencion' => $tipoAtencion,
             'tipo_chequeo_id' => $c->tipo_chequeo_id,
+
+            'paciente' => [
+                'id' => $c->paciente?->id,
+                'persona' => $persona ? [
+                    'first_name' => $persona->first_name,
+                    'last_name' => $persona->last_name,
+                    'document' => $persona->document,
+                    'profesion' => $persona->profesion,
+                ] : null,
+                'tipo_paciente' => $tipoPaciente?->tipo,
+            ],
 
             'paciente_nombre' => $persona
                 ? trim(($persona->first_name ?? '') . ' ' . ($persona->last_name ?? ''))
@@ -99,18 +169,21 @@ class ChequeoController extends Controller
         } else {
             $det = ChequeoEspecialDetalle::where('chequeo_id', $c->id)->first();
             if ($det) {
-                $base['antiguedad']        = $det->antiguedad;
-                $base['peso']              = $det->peso;
-                $base['talla']             = $det->talla;
-                $base['imc']               = $det->imc;
-                $base['pulso']             = $det->pulso;
-                $base['t_arterial']        = $det->t_arterial;
-                $base['fr']                = $det->fr;
-                $base['spo2_prbpm']        = $det->spo2_prbpm;
-                $base['observaciones']     = $det->observaciones;
-                $base['otras_observacion'] = $det->otras_observacion;
-                $base['conclusion']        = $det->conclusion;
-                $base['recomendaciones']   = $det->recomendaciones;
+                // Devolver datos ocupacionales en objeto anidado
+                $base['ocupacional'] = [
+                    'antiguedad'        => $det->antiguedad,
+                    'peso'              => $det->peso,
+                    'talla'             => $det->talla,
+                    'imc'               => $det->imc,
+                    'pulso'             => $det->pulso,
+                    't_arterial'        => $det->t_arterial,
+                    'fr'                => $det->fr,
+                    'spo2_prbpm'        => $det->spo2_prbpm,
+                    'observaciones'     => $det->observaciones,
+                    'otras_observacion' => $det->otras_observacion,
+                    'conclusion'        => $det->conclusion,
+                    'recomendaciones'   => $det->recomendaciones,
+                ];
             }
         }
 

@@ -58,19 +58,38 @@ export default function HistorialMedicoListadoPage() {
   const [page, setPage] = useState(1);
   const [meta, setMeta] = useState(null);
 
-  // filtros
+  // filtros temporales (lo que el usuario escribe)
   const [q, setQ] = useState("");
-  const [tipo, setTipo] = useState(""); // tipo de paciente
-  const [tipoDoc, setTipoDoc] = useState(""); // V, E, etc.
-  const [genero, setGenero] = useState(""); // M / F
+  const [tipo, setTipo] = useState("");
+  const [tipoDoc, setTipoDoc] = useState("");
+  const [genero, setGenero] = useState("");
   const [edadMin, setEdadMin] = useState("");
   const [edadMax, setEdadMax] = useState("");
 
-  const loadPacientes = async (p = 1) => {
+  // filtros aplicados (los que se envían al backend)
+  const [filtrosAplicados, setFiltrosAplicados] = useState({
+    q: "",
+    tipo: "",
+    tipoDoc: "",
+    genero: "",
+    edadMin: "",
+    edadMax: ""
+  });
+
+  const loadPacientes = async (p = 1, filters = filtrosAplicados) => {
     setLoading(true);
     setErr("");
     try {
-      const data = await getPacientes(p);
+      // Construir objeto de filtros desde los filtros aplicados
+      const apiFilters = {};
+      if (filters.q) apiFilters.q = filters.q;
+      if (filters.tipo) apiFilters.tipo_paciente = filters.tipo;
+      if (filters.tipoDoc) apiFilters.tipo_documento = filters.tipoDoc;
+      if (filters.genero) apiFilters.genero = filters.genero;
+      if (filters.edadMin) apiFilters.edad_min = filters.edadMin;
+      if (filters.edadMax) apiFilters.edad_max = filters.edadMax;
+
+      const data = await getPacientes(p, apiFilters);
       setRows(Array.isArray(data.data) ? data.data : []);
       setMeta({
         current: data.current_page,
@@ -122,52 +141,35 @@ export default function HistorialMedicoListadoPage() {
     }
   };
 
+  // Cargar inicial y cuando cambia la página
   useEffect(() => {
-    loadPacientes(page);
-  }, [page]);
+    loadPacientes(page, filtrosAplicados);
+  }, [page, filtrosAplicados]);
 
-  const filtrados = useMemo(() => {
-    const nq = norm(q);
-    const min = edadMin ? parseInt(edadMin, 10) : null;
-    const max = edadMax ? parseInt(edadMax, 10) : null;
-    return rows
-      .map((p) => {
-        const persona = p.persona || {};
-        const edad = calcAge(persona.birthdate);
-        return { ...p, _edad: edad };
-      })
-      .filter((p) => {
-        const persona = p.persona || {};
-        const nombre = `${persona.first_name || ""} ${persona.last_name || ""}`.trim();
-        const doc = persona.document || "";
-        const tipoDocVal = persona.tipo_documento?.tipo || "";
-        const tipoLabel = getTipoPacienteLabel(p.tipo_paciente) || "";
-        const generoVal = persona.gender || "";
+  // Aplicar filtros
+  const aplicarFiltros = () => {
+    setFiltrosAplicados({
+      q,
+      tipo,
+      tipoDoc,
+      genero,
+      edadMin,
+      edadMax
+    });
+    // Reiniciar a página 1
+    if (page !== 1) {
+      setPage(1);
+    }
+  };
 
-        const okQ =
-          !nq ||
-          norm(nombre).includes(nq) ||
-          norm(doc).includes(nq) ||
-          norm(tipoLabel).includes(nq);
-
-        const okTipo = !tipo || tipoLabel === tipo;
-        const okTipoDoc =
-          !tipoDoc ||
-          (tipoDocVal &&
-            tipoDocVal.toLowerCase().startsWith(
-              tipoDoc.toLowerCase() === "v"
-                ? "venezolano"
-                : tipoDoc.toLowerCase() === "e"
-                ? "extranjero"
-                : "pasaporte"
-            ));
-        const okGenero = !genero || generoVal === genero;
-        let okEdad = true;
-        if (min !== null && p._edad !== null && p._edad < min) okEdad = false;
-        if (max !== null && p._edad !== null && p._edad > max) okEdad = false;
-        return okQ && okTipo && okTipoDoc && okGenero && okEdad;
-      });
-  }, [rows, q, tipo, tipoDoc, genero, edadMin, edadMax]);
+  // Los datos ya vienen filtrados del backend, solo calculamos la edad para mostrar
+  const datosConEdad = useMemo(() => {
+    return rows.map((p) => {
+      const persona = p.persona || {};
+      const edad = calcAge(persona.birthdate);
+      return { ...p, _edad: edad };
+    });
+  }, [rows]);
 
   const limpiarFiltros = () => {
     setQ("");
@@ -176,6 +178,14 @@ export default function HistorialMedicoListadoPage() {
     setGenero("");
     setEdadMin("");
     setEdadMax("");
+    setFiltrosAplicados({
+      q: "",
+      tipo: "",
+      tipoDoc: "",
+      genero: "",
+      edadMin: "",
+      edadMax: ""
+    });
   };
 
   return (
@@ -274,6 +284,13 @@ export default function HistorialMedicoListadoPage() {
         <div className="flex items-center gap-2 mt-3">
           <button
             type="button"
+            onClick={aplicarFiltros}
+            className="px-4 py-2 rounded-lg bg-gray-900 hover:bg-gray-800 text-white text-sm font-medium"
+          >
+            🔍 Buscar
+          </button>
+          <button
+            type="button"
             onClick={limpiarFiltros}
             className="px-3 py-2 rounded-lg bg-gray-200 hover:bg-gray-300 text-sm border border-gray-300"
           >
@@ -285,8 +302,8 @@ export default function HistorialMedicoListadoPage() {
               : err
               ? "Error al cargar datos"
               : meta
-              ? `Mostrando ${filtrados.length} de ${meta.total} paciente(s)`
-              : `${filtrados.length} paciente(s)`}
+              ? `Mostrando ${rows.length} de ${meta.total} paciente(s)`
+              : `${rows.length} paciente(s)`}
           </span>
         </div>
         {err && (
@@ -317,12 +334,12 @@ export default function HistorialMedicoListadoPage() {
               <tr>
                 <td colSpan={7} className="text-center py-4 text-red-500">Error: {err}</td>
               </tr>
-            ) : filtrados.length === 0 ? (
+            ) : datosConEdad.length === 0 ? (
               <tr>
                 <td colSpan={7} className="text-center py-4 text-gray-500">No se encontraron pacientes.</td>
               </tr>
             ) : (
-              filtrados.map((p, i) => {
+              datosConEdad.map((p, i) => {
                 const persona = p.persona || {};
                 const nombre = `${persona.first_name || ""} ${persona.last_name || ""}`.trim();
                 const tipoLabel = getTipoPacienteLabel(p.tipo_paciente) || "—";

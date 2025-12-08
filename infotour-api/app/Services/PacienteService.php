@@ -71,17 +71,75 @@ class PacienteService
     }
 
     /**
-     * Obtener pacientes con paginación
+     * Obtener pacientes con paginación y filtros
+     * 
+     * @param int $perPage Registros por página
+     * @param array $filters Filtros: q, tipo_paciente, tipo_documento, genero, edad_min, edad_max
      */
-    public function getPaginated(int $perPage = 10)
+    public function getPaginated(int $perPage = 10, array $filters = [])
     {
-        return Paciente::with([
+        $query = Paciente::with([
                 'persona:id,first_name,last_name,document,gender,birthdate,nivel_universitario,estado_civil,profesion,direccion,status,tipo_documento_id',
                 'persona.tipoDocumento',
-                'tipoPaciente:id,tipo'
-            ])
-            ->orderBy('id', 'desc')
-            ->paginate($perPage);
+                'tipoPaciente:id,tipo',
+                'departamento:id,nombre_departamento'
+            ]);
+
+        // Filtro de búsqueda general (q)
+        if (!empty($filters['q'])) {
+            $q = $filters['q'];
+            $query->whereHas('persona', function($subQuery) use ($q) {
+                $subQuery->where(function($q2) use ($q) {
+                    $q2->where('first_name', 'LIKE', "%{$q}%")
+                       ->orWhere('last_name', 'LIKE', "%{$q}%")
+                       ->orWhere('document', 'LIKE', "%{$q}%");
+                });
+            });
+        }
+
+        // Filtro por tipo de paciente
+        if (!empty($filters['tipo_paciente'])) {
+            $query->whereHas('tipoPaciente', function($subQuery) use ($filters) {
+                $subQuery->where('tipo', $filters['tipo_paciente']);
+            });
+        }
+
+        // Filtro por tipo de documento (Venezolano/Extranjero)
+        if (!empty($filters['tipo_documento'])) {
+            $tipoDoc = strtolower($filters['tipo_documento']);
+            $query->whereHas('persona.tipoDocumento', function($subQuery) use ($tipoDoc) {
+                if ($tipoDoc === 'v' || $tipoDoc === 'venezolano') {
+                    $subQuery->where('tipo', 'LIKE', 'Venezolano%');
+                } elseif ($tipoDoc === 'e' || $tipoDoc === 'extranjero') {
+                    $subQuery->where('tipo', 'LIKE', 'Extranjero%');
+                }
+            });
+        }
+
+        // Filtro por género
+        if (!empty($filters['genero'])) {
+            $query->whereHas('persona', function($subQuery) use ($filters) {
+                $subQuery->where('gender', $filters['genero']);
+            });
+        }
+
+        // Filtro por edad (calculada)
+        if (isset($filters['edad_min']) || isset($filters['edad_max'])) {
+            $query->whereHas('persona', function($subQuery) use ($filters) {
+                if (isset($filters['edad_min'])) {
+                    $edadMin = (int)$filters['edad_min'];
+                    $fechaMax = now()->subYears($edadMin)->endOfYear()->format('Y-m-d');
+                    $subQuery->where('birthdate', '<=', $fechaMax);
+                }
+                if (isset($filters['edad_max'])) {
+                    $edadMax = (int)$filters['edad_max'];
+                    $fechaMin = now()->subYears($edadMax + 1)->startOfYear()->format('Y-m-d');
+                    $subQuery->where('birthdate', '>=', $fechaMin);
+                }
+            });
+        }
+
+        return $query->orderBy('id', 'desc')->paginate($perPage);
     }
 
     /**
